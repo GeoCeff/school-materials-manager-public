@@ -20,6 +20,32 @@ const formatFilterValue = (value: string) => value === '__other__' ? 'Other' : v
 const active = (job?: Job | null) => !!job && ['discovering', 'processing', 'reconciling'].includes(job.state);
 const filename = (path: string) => path.split(/[\\/]/).pop() ?? path;
 const locator = (item: SearchResult) => item.page ? `${item.type === 'Slides' ? 'Slide' : 'PDF page'} ${item.page}` : item.startLine ? `${item.type === 'Word' ? 'Paragraph' : 'Lines'} ${item.startLine}${item.endLine !== item.startLine ? `–${item.endLine}` : ''}` : 'Filename only';
+type CitationSource = Pick<SearchResult, 'relativePath' | 'type' | 'page' | 'startLine' | 'endLine'>;
+type CitationFeedback = { status: 'copied' | 'error'; message: string };
+function citationTitle(path: string): string {
+  const segment = path.split(/[\\/]+/).filter(Boolean).pop() ?? '';
+  const cleaned = Array.from(segment, ch => { const code = ch.charCodeAt(0); return code <= 0x1f || code === 0x7f ? ' ' : ch; }).join('').replace(/\s+/g, ' ').trim();
+  return cleaned === '.' || cleaned === '..' ? '' : cleaned;
+}
+function citationLocator(item: CitationSource): string | null {
+  if (typeof item.page === 'number' && Number.isInteger(item.page) && item.page > 0) {
+    return `${item.type === 'Slides' ? 'Slide' : item.type === 'PDF' ? 'PDF page' : 'Page'} ${item.page}`;
+  }
+  if (typeof item.startLine === 'number' && Number.isInteger(item.startLine) && item.startLine > 0) {
+    const hasEnd = typeof item.endLine === 'number' && Number.isInteger(item.endLine) && item.endLine > item.startLine;
+    const label = item.type === 'Word'
+      ? (hasEnd ? 'Paragraphs' : 'Paragraph')
+      : (hasEnd ? 'Lines' : 'Line');
+    return `${label} ${item.startLine}${hasEnd ? `–${item.endLine}` : ''}`;
+  }
+  return null;
+}
+function formatCitation(item: CitationSource): string | null {
+  const title = citationTitle(item.relativePath);
+  if (!title) return null;
+  const location = citationLocator(item);
+  return location ? `${title}, ${location}` : title;
+}
 const normalized = (text: string) => text.toLocaleLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
 const tokens = (query: string) => new Set((query.match(/[\p{L}\p{N}]+/gu) ?? []).map(normalized));
 function Highlight({ text, query }: { text: string; query: string }): ReactNode {
@@ -80,6 +106,8 @@ export function App() {
   const [pdfView, setPdfView] = useState(false);
   const [bookmarked, setBookmarked] = useState<Preview | null>(null);
   const [saveMessage, setSaveMessage] = useState('');
+  const [citationFeedback, setCitationFeedback] = useState<CitationFeedback | null>(null);
+  const [copyingCitation, setCopyingCitation] = useState(false);
   const [savedQuery, setSavedQuery] = useState('');
   const [filterAnnouncement, setFilterAnnouncement] = useState('');
   const [revision, setRevision] = useState(0);
@@ -98,6 +126,7 @@ export function App() {
   const displayedModal = dialogContent.current;
   const sequence = useRef(0);
   const previewSequence = useRef(0);
+  const citationSequence = useRef(0);
   const running = active(status?.job);
   const searchable = status ? status.coverage.indexed + status.coverage.partial + status.coverage.stale : 0;
   const selectedFile = bookmarked ?? (view === 'files' ? browseSelection : selection);
@@ -188,7 +217,8 @@ export function App() {
   }, [query, filters, status?.root, revision]);
   useEffect(() => {
     const request = ++previewSequence.current;
-    setPdfView(false); setSaveMessage('');
+    citationSequence.current++;
+    setPdfView(false); setSaveMessage(''); setCitationFeedback(null); setCopyingCitation(false);
     setMoreMatches([]); setMatchesLoading(false); setPreviewError('');
     if (!selectedId || !selectedPassage) { setPreview(null); setPreviewLoading(false); return; }
     setPreviewLoading(true);
@@ -329,6 +359,27 @@ export function App() {
     catch (error) { if (current()) setNotice((error as Error).message); }
     finally { if (request === previewSequence.current) setMatchesLoading(false); }
   };
+  const citation = preview ? formatCitation(preview) : null;
+  const copyCitation = async () => {
+    if (!citation || copyingCitation) return;
+    const previewRequest = previewSequence.current;
+    const citationRequest = ++citationSequence.current;
+    const isCurrent = () => previewRequest === previewSequence.current && citationRequest === citationSequence.current;
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    if (!clipboard || typeof clipboard.writeText !== 'function') {
+      if (isCurrent()) setCitationFeedback({ status: 'error', message: 'Clipboard unavailable. Citation was not copied.' });
+      return;
+    }
+    setCopyingCitation(true);
+    try {
+      await clipboard.writeText(citation);
+      if (isCurrent()) setCitationFeedback({ status: 'copied', message: 'Citation copied.' });
+    } catch {
+      if (isCurrent()) setCitationFeedback({ status: 'error', message: 'Could not copy citation. Clipboard access was blocked or unavailable.' });
+    } finally {
+      if (isCurrent()) setCopyingCitation(false);
+    }
+  };
   const toggleOcr = (enabled: boolean) => {
     setStatus(previous => previous ? { ...previous, ocr: enabled } : previous);
     void perform(async () => { try { await api.ocr(enabled); } catch (error) { await loadStatus(); throw error; } });
@@ -412,8 +463,8 @@ export function App() {
               {(preview.status === 'no-text' || preview.status === 'partial') && <div className="notice">{preview.status === 'partial' ? 'Some PDF content is unavailable to text extraction or OCR. Check any extraction warning below.' : preview.type === 'PDF' ? 'This PDF has no extractable text. OCR may be needed to search its contents.' : 'This file contains no searchable text.'}</div>}
               {preview.error && <div className="notice">{reasons[preview.error] ?? 'The latest extraction needs attention.'}</div>}
               {view === 'results' && !bookmarked && selection?.filenameOnly && <div className="notice">Filename or combined match. Text is shown for context, not as a full-query passage match.</div>}
-              <div className="button-row source-actions"><button className="bookmark-button" aria-label="Bookmark passage" disabled={pending} onClick={() => void perform(async () => { const request = previewSequence.current; await api.saveBookmark(preview.fileId, preview.passageId); if (request === previewSequence.current) setSaveMessage('Bookmark saved.'); })}>{saveMessage ? 'Bookmarked ✓' : 'Bookmark passage'}</button>{preview.canOpen && <button className="primary" onClick={() => void perform(() => api.open(preview.fileId))}>Open document ↗</button>}<button disabled={['missing','unsafe'].includes(preview.availability) || pending} onClick={() => void perform(() => api.reveal(preview.fileId))}>Show in folder</button></div>
-              <p className="small-copy save-feedback" role="status">{saveMessage && <span>{saveMessage}</span>}</p>{preview.type === 'PDF' && <div className="view-controls preview-tabs" aria-label="Preview format"><button aria-pressed={!pdfView} onClick={() => setPdfView(false)}>Text</button><button disabled={['missing','unsafe'].includes(preview.availability)} aria-pressed={pdfView} onClick={() => setPdfView(true)}>PDF page</button></div>}{pdfView && preview.type === 'PDF' ? <PdfPreview key={`${preview.fileId}:${preview.passageId}`} api={api} fileId={preview.fileId} initialPage={preview.page ?? 1} /> : <><span className="eyebrow">{preview.text ? preview.origin?.startsWith('ocr:') ? `Offline OCR · ${preview.origin.slice(4)} · Check against original` : 'Extracted text' : 'Filename only'}</span>{preview.text ? <pre className={preview.type === 'Code' ? 'passage code' : 'passage'}>{preview.type === 'Code' ? preview.text.split('\n').map((line, index) => <span className="code-line" key={index}><span className="line-number" aria-hidden="true">{(preview.startLine ?? 1) + index}</span><span><Highlight text={line} query={previewQuery} />{'\n'}</span></span>) : <Highlight text={preview.text} query={previewQuery} />}</pre> : <p>No passage is available. Refresh after replacing this file with a readable document.</p>}</>}
+              <div className="button-row source-actions"><button className="bookmark-button" aria-label="Bookmark passage" disabled={pending} onClick={() => void perform(async () => { const request = previewSequence.current; await api.saveBookmark(preview.fileId, preview.passageId); if (request === previewSequence.current) setSaveMessage('Bookmark saved.'); })}>{saveMessage ? 'Bookmarked ✓' : 'Bookmark passage'}</button><button type="button" className={`copy-citation-button${citationFeedback?.status === 'error' ? ' is-error' : ''}`} aria-label="Copy citation" disabled={!citation || copyingCitation} onClick={() => void copyCitation()}>{copyingCitation ? 'Copying…' : citationFeedback?.status === 'copied' ? 'Copied ✓' : citationFeedback?.status === 'error' ? 'Copy failed' : 'Copy citation'}</button>{preview.canOpen && <button className="primary" onClick={() => void perform(() => api.open(preview.fileId))}>Open document ↗</button>}<button disabled={['missing','unsafe'].includes(preview.availability) || pending} onClick={() => void perform(() => api.reveal(preview.fileId))}>Show in folder</button></div>
+              <div className="small-copy save-feedback"><span className="feedback-status" role="status">{saveMessage && <span>{saveMessage}</span>}{saveMessage && citationFeedback?.status === 'copied' && ' '}{citationFeedback?.status === 'copied' && <span>{citationFeedback.message}</span>}</span>{citationFeedback?.status === 'error' && <span className="feedback-error" role="alert">{citationFeedback.message}</span>}</div>{preview.type === 'PDF' && <div className="view-controls preview-tabs" aria-label="Preview format"><button aria-pressed={!pdfView} onClick={() => setPdfView(false)}>Text</button><button disabled={['missing','unsafe'].includes(preview.availability)} aria-pressed={pdfView} onClick={() => setPdfView(true)}>PDF page</button></div>}{pdfView && preview.type === 'PDF' ? <PdfPreview key={`${preview.fileId}:${preview.passageId}`} api={api} fileId={preview.fileId} initialPage={preview.page ?? 1} /> : <><span className="eyebrow">{preview.text ? preview.origin?.startsWith('ocr:') ? `Offline OCR · ${preview.origin.slice(4)} · Check against original` : 'Extracted text' : 'Filename only'}</span>{preview.text ? <pre className={preview.type === 'Code' ? 'passage code' : 'passage'}>{preview.type === 'Code' ? preview.text.split('\n').map((line, index) => <span className="code-line" key={index}><span className="line-number" aria-hidden="true">{(preview.startLine ?? 1) + index}</span><span><Highlight text={line} query={previewQuery} />{'\n'}</span></span>) : <Highlight text={preview.text} query={previewQuery} />}</pre> : <p>No passage is available. Refresh after replacing this file with a readable document.</p>}</>}
               {!bookmarked && view === 'results' && selection && selection.matchCount > 1 && <><button className="text-button" disabled={matchesLoading || searching} onClick={() => void loadMatches()}>{matchesLoading ? 'Loading matches…' : 'More matches in this file'}</button>{moreMatches.length > 0 && selection.matchCount > moreMatches.length && <p className="small-copy">Showing {moreMatches.length} of {selection.matchCount} matching passages.</p>}{moreMatches.length > 0 && <div className="passage-list">{moreMatches.map(match => <button key={match.passageId} onClick={() => setSelection(match)}>{locator(match)}<span>{excerpt(match.text, resultsQuery).slice(0, 90)}</span></button>)}</div>}</>}
             </> : view === 'files' && browseSelection && !browseSelection.fileId ? <><h2 className="source-title">{browseSelection.name}</h2><p className="source-path">{browseSelection.relativePath}</p><p className="result-context">{browseSelection.type}{browseSelection.size !== null && ` · ${Number(browseSelection.size).toLocaleString()} bytes`}</p><div className="notice">{fileState(browseSelection.status)}. {browseSelection.status === 'unsupported' ? 'This format has no text preview or search support in this version.' : 'Refresh to add this eligible file to the search index.'}</div><div className="button-row source-actions"><button disabled={pending} onClick={() => void perform(() => api.revealEntry(status.root!, browseSelection.relativePath))}>Show in folder</button></div></> : <div className="empty-state"><h2>A little context.</h2><p>Select a {view === 'files' ? 'file to inspect its stored text' : 'result to read its passage'} and locate the original.</p></div>}</aside></main>
         <footer className="statusbar"><div><span className="status-dot" aria-hidden="true" /><span role="status">{status.job ? jobText(status.job) : 'Choose a folder and start indexing.'}</span>{running && status.job?.total !== null && <progress max={status.job?.total || 1} value={status.job?.processed ?? 0} aria-label="Files processed" />}</div>
