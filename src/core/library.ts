@@ -218,10 +218,10 @@ export class Library {
     const rows = this.database.prepare(`WITH matches AS MATERIALIZED (
       SELECT f.id AS fileId,p.id AS passageId,f.path AS relativePath,f.status,f.error,f.year,f.semester,f.subject,f.type,p.text,p.page,p.origin,
         p.start_line AS startLine,p.end_line AS endLine,bm25(passage_search,2.0,1.0) AS score,
-        NOT EXISTS (SELECT rowid FROM passage_search WHERE rowid=s.rowid AND passage_search MATCH ?) AS filenameOnly ${base}
-      ), ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY fileId ORDER BY score,passageId) AS position,
-        COUNT(*) OVER (PARTITION BY fileId) AS matchCount FROM matches)
-      SELECT * FROM ranked WHERE position=1 ORDER BY score,relativePath,fileId LIMIT ? OFFSET ?`)
+        s.rowid NOT IN (SELECT rowid FROM passage_search WHERE passage_search MATCH ?) AS filenameOnly ${base}
+      ), ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY fileId ORDER BY filenameOnly,score,passageId) AS position,
+        MAX(1, COUNT(*) FILTER (WHERE filenameOnly=0) OVER (PARTITION BY fileId)) AS matchCount FROM matches)
+      SELECT * FROM ranked WHERE position=1 ORDER BY filenameOnly,score,relativePath,fileId LIMIT ? OFFSET ?`)
       .all(`text : (${expression})`, expression, ...parameters, limit, offset) as unknown as (Omit<SearchResult, 'filenameOnly'> & { filenameOnly: number })[];
     return { results: rows.map(row => ({ ...row, filenameOnly: Boolean(row.filenameOnly) })), total, nextOffset: offset + rows.length < total ? offset + rows.length : null };
   }
@@ -229,13 +229,17 @@ export class Library {
   matches(file: string, query: string): SearchResult[] {
     const expression = queryExpression(query);
     if (!expression) return [];
-    const rows = this.database.prepare(`SELECT p.id AS passageId,p.text,p.page,p.origin,p.start_line AS startLine,p.end_line AS endLine,
+    const rows = this.database.prepare(`WITH matches AS MATERIALIZED (
+      SELECT p.id AS passageId,p.text,p.page,p.origin,p.start_line AS startLine,p.end_line AS endLine,
+        bm25(passage_search,2.0,1.0) AS score,
         NOT EXISTS (SELECT rowid FROM passage_search WHERE rowid=s.rowid AND passage_search MATCH ?) AS filenameOnly
       FROM passage_search s JOIN passages p ON p.id=s.rowid WHERE passage_search MATCH ? AND p.file_id=?
-      ORDER BY bm25(passage_search,2.0,1.0),p.id LIMIT 25`).all(`text : (${expression})`, expression, file);
+      ), ranked AS (SELECT *, ROW_NUMBER() OVER (ORDER BY filenameOnly,score,passageId) AS position,
+        MAX(1, COUNT(*) FILTER (WHERE filenameOnly=0) OVER ()) AS matchCount FROM matches)
+      SELECT * FROM ranked WHERE filenameOnly=0 OR position=1 ORDER BY position LIMIT 25`).all(`text : (${expression})`, expression, file);
     const source = this.database.prepare('SELECT * FROM files WHERE id=?').get(file);
     if (!source) throw new Error('This result is no longer indexed. Search again.');
-    return rows.map(row => ({ ...source, ...row, fileId: file, relativePath: source.path, matchCount: rows.length, filenameOnly: Boolean(row.filenameOnly) })) as unknown as SearchResult[];
+    return rows.map(row => ({ ...source, ...row, fileId: file, relativePath: source.path, filenameOnly: Boolean(row.filenameOnly) })) as unknown as SearchResult[];
   }
   async resolveFile(id: string): Promise<string> {
     const row = this.database.prepare('SELECT path FROM files WHERE id=?').get(id);
