@@ -56,7 +56,7 @@ An empty query opens **Files**. Enter folders, use breadcrumbs or **Up**, and sw
 
 **Indexed files** works from stored paths even while the archive is disconnected. **All archive files** reads the current directory and includes unsupported files and files awaiting Refresh; filters pause in this mode. Hidden/system entries, links, dependency folders, build output and caches remain excluded. Listings show 50 entries per page; live reads stop at 10,000 entries and mark larger directories incomplete.
 
-**Save search** remembers the query and filters. **Bookmark passage** remembers its location and a text fingerprint. Open **Saved** to return to either. Changed or missing passages produce a message instead of silently opening another match. Up to 500 saved items are kept separately from disposable indexes in `data/saved.json`.
+**Save search** remembers the query and filters. **Bookmark passage** remembers its location and a text fingerprint. Open **Saved** to return to either. Changed or missing passages produce a message instead of silently opening another match. Up to 500 saved items are kept separately from disposable indexes in `data/saved.json`. **Copy citation** explicitly copies only the source basename and available page, slide, paragraph, or line locator using the clipboard API without unsafe fallback (no folder paths, passage text, or hidden metadata; filenames themselves may contain identifying text).
 
 Ctrl+K focuses search; arrow keys, Home/End and Enter navigate rows; Alt+Up moves up a folder. Tab stays inside dialogs and Escape dismisses them. See [interaction guidelines](INTERACTION_GUIDELINES.md) for details.
 

@@ -39,7 +39,7 @@
 .appearance-menu button[aria-checked=true]{background:var(--surface)}.appearance-menu button:hover{background:var(--surface);border-color:var(--strong)}.appearance-menu button:focus-visible{outline-offset:-2px;border-color:transparent}.appearance-menu button svg{flex:none}
 :root[data-theme=dark] .appearance-menu{box-shadow:0 12px 32px -12px #0008}
 .modal{opacity:0;transform:translateY(6px) scale(.99);pointer-events:none}.modal[open]{opacity:1;transform:none;pointer-events:auto}.modal::backdrop{opacity:0;pointer-events:none}.modal[open]::backdrop{opacity:1;pointer-events:auto}
-.save-feedback{min-height:1lh}.bookmark-button{min-width:140px}.save-search{min-width:98px}.save-feedback span{display:inline-block}
+.save-feedback{min-height:1lh;margin:.75rem 0;display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .75rem}.bookmark-button{min-width:140px}.copy-citation-button{min-width:126px}.copy-citation-button.is-error{border-color:var(--ink);border-style:dashed}.save-search{min-width:98px}.save-feedback span{display:inline-block}.save-feedback .feedback-status{display:inline-flex;flex-wrap:wrap;gap:0 .75rem;animation:none}.save-feedback .feedback-error{color:var(--ink);font-weight:500}
 *{scrollbar-width:thin;scrollbar-color:var(--strong) transparent}
 @media(prefers-reduced-motion:no-preference){
  button{transition:background-color var(--motion-fast),border-color var(--motion-fast),box-shadow var(--motion-fast)}

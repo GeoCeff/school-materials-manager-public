@@ -54,6 +54,16 @@ async (page) => {
   await search.fill('conservation');
   await results.locator('.result-card').filter({ hasText: 'Energy lecture.pdf' }).click();
   await wait(async () => await results.getAttribute('aria-busy') === 'false' && await source.getAttribute('aria-busy') === 'false' && (await source.textContent()).includes('Energy lecture.pdf'), 'PDF selection did not finish');
+  // Stub clipboard only in the synthetic QA app; never write host clipboard.
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{writeText:async value => {window.__syntheticCitation=value;}}}));
+  const citation = source.getByRole('button', {name:'Copy citation',exact:true});
+  await citation.click();
+  await wait(async () => (await source.textContent()).includes('Citation copied.'), 'Copy success feedback missing');
+  if (await page.evaluate(() => window.__syntheticCitation) !== '01 \u2014 Energy lecture.pdf, PDF page 2') throw new Error('Synthetic citation mismatch: ' + JSON.stringify(await page.evaluate(() => window.__syntheticCitation)));
+  await page.evaluate(() => Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async () => {throw new Error('synthetic denial');}}}));
+  await citation.click();
+  await wait(async () => (await source.textContent()).includes('Could not copy citation.'), 'Copy failure feedback missing');
+  await page.evaluate(() => {delete navigator.clipboard; delete window.__syntheticCitation;});
   await source.getByRole('button', { name: 'PDF page', exact: true }).click();
   await source.locator('.pdf-canvas img').waitFor();
   // A fresh result object for the same passage must not reset the user's PDF view.
