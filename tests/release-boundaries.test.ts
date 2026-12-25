@@ -330,3 +330,35 @@ test('PDF extracted text accepts exactly two million characters and rejects one 
     await writeFile(path, syntheticPdf(['recovered after text limit'])); assert.equal((await previewPdf(path, 1)).page, 1);
   } finally { await rm(work, { recursive: true, force: true }); }
 });
+
+test('content matches outrank filename fallbacks and count only matching passages', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'archive-content-ranking-')); const root = join(work, 'archive'); await mkdir(root);
+  const library = await Library.open(root, join(work, 'index.sqlite'));
+  try {
+    const unrelated = Array.from({ length: 240 }, (_, i) => `unrelated line ${i}`);
+    const mixed = [...unrelated]; mixed[81] = 'needle genuine first'; mixed[161] = 'needle genuine second';
+    await writeFile(join(root, 'needle fallback.txt'), unrelated.join('\n'));
+    await writeFile(join(root, 'needle mixed.txt'), mixed.join('\n'));
+    await writeFile(join(root, 'a.md'), 'needle genuine content');
+    await writeFile(join(root, 'needle combined.txt'), 'extra exclusively in text');
+    for (const name of ['needle fallback.txt', 'needle mixed.txt', 'a.md', 'needle combined.txt']) await library.indexFile(name);
+    const results = library.search('needle');
+    assert.equal(results.length, 4);
+    assert.deepEqual(results.map(row => row.filenameOnly), [false, false, true, true]);
+    const own = results.find(row => row.relativePath === 'needle mixed.txt')!;
+    assert.equal(own.matchCount, 2); assert.match(own.text, /needle genuine/);
+    const content = library.matches(own.fileId, 'needle');
+    assert.equal(content.length, 2); assert.ok(content.every(row => !row.filenameOnly && row.matchCount === 2 && /needle genuine/.test(row.text)));
+    assert.equal(content[0]!.passageId, own.passageId);
+    const fallback = results.find(row => row.relativePath === 'needle fallback.txt')!;
+    assert.equal(fallback.matchCount, 1); assert.equal(library.matches(fallback.fileId, 'needle').length, 1);
+    const combined = library.search('needle extra'); assert.equal(combined.length, 1); assert.equal(combined[0]!.filenameOnly, true);
+    const first = library.searchPage('needle', {}, 0, 2); const second = library.searchPage('needle', {}, first.nextOffset!, 2);
+    assert.deepEqual([...first.results, ...second.results], results); assert.equal(second.nextOffset, null);
+    const many = Array.from({ length: 30 * 80 }, (_, i) => i % 80 === 0 ? 'needle genuine' : `filler ${i}`);
+    await writeFile(join(root, 'many.txt'), many.join('\n')); await library.indexFile('many.txt');
+    const result = library.search('needle').find(row => row.relativePath === 'many.txt')!;
+    assert.equal(result.matchCount, 30);
+    const more = library.matches(result.fileId, 'needle'); assert.equal(more.length, 25); assert.ok(more.every(row => row.matchCount === 30));
+  } finally { library.close(); await rm(work, { recursive: true, force: true }); }
+});
